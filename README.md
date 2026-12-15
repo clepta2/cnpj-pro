@@ -2,10 +2,13 @@
 
 > **API REST em Cloudflare Edge para consulta cadastral de CNPJ, com cache RAM/KV quando disponível e fallback para a BrasilAPI. A disponibilidade de uma base própria completa não está confirmada.**
 
-[![Status](https://img.shields.io/badge/Status-Cloudflare%20Edge%20API-success.svg)](#)
-[![Latency](https://img.shields.io/badge/Latência-<30ms-cyan.svg)](#)
-[![Auth](https://img.shields.io/badge/Auth-RFC%206750%20Bearer-orange.svg)](#)
-[![License](https://img.shields.io/badge/License-MIT%20SDK-purple.svg)](LICENSE)
+[![CI](https://github.com/clepta2/cnpj-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/clepta2/cnpj-pro/actions/workflows/ci.yml)
+[![JavaScript](https://img.shields.io/badge/JavaScript-ES%20Modules-yellow.svg)](#)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-orange.svg)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](#)
+
+> Leitura pública sem chave obrigatória, com limite por IP/cache e escrita bloqueada. Chave opcional só eleva cota; chave falsa não eleva nada.
 
 ---
 
@@ -22,10 +25,8 @@ Criado para abastecer **ERPs, CRMs, sistemas de checkout, prevenção a fraudes,
 > [!IMPORTANT]
 > **Este repositório público contém o SDK oficial (cliente JavaScript/TypeScript), contratos de tipos e a documentação completa de integração.**
 > 
-> As consultas em tempo real na base de produção são processadas na borda da Cloudflare e requerem autenticação via chave de API.
+> As consultas em tempo real na base de produção são processadas na borda da Cloudflare e não exigem chave obrigatória.
 > 
-> **Para obter uma Chave de API de Produção (`cnpj_live_...`) ou créditos pré-pagos (a partir de R$ 0,02 por consulta), adquira seu acesso no Marketplace oficial:**  
-> 👉 **[Acessar Ponte API Marketplace](https://ponte.ozpro.com.br)**
 
 ---
 
@@ -45,7 +46,7 @@ npm install cnpj-pro
 import CnpjPro from 'cnpj-pro';
 
 const cnpj = new CnpjPro({
-  apiKey: 'cnpj_live_SEU_TOKEN' // Obtenha no Ponte API Marketplace
+  apiKey: 'cnpj_live_SEU_TOKEN' // Obtenha no 
 });
 
 // 1. Consulta completa por CNPJ (com ou sem pontuação)
@@ -254,7 +255,7 @@ Gera arquivo de contato oficial compatível com iPhone, Android e Outlook para a
 ### cURL
 
 ```bash
-curl -X GET "https://ponte.ozpro.com.br/api/cnpj/48916772000100" \
+curl -X GET "https:///api/cnpj/48916772000100" \
   -H "Authorization: ****** \
   -H "Accept: application/json"
 ```
@@ -265,7 +266,7 @@ curl -X GET "https://ponte.ozpro.com.br/api/cnpj/48916772000100" \
 import requests
 
 cnpj = "48916772000100"
-url = f"https://ponte.ozpro.com.br/api/cnpj/{cnpj}"
+url = f"https:///api/cnpj/{cnpj}"
 headers = {
     "Authorization": "******",
     "Accept": "application/json"
@@ -281,7 +282,7 @@ print(f"Razão: {empresa['razaoSocial']} | Status: {empresa['situacaoCadastral']
 ```php
 <?php
 $apiKey = "cnpj_live_SEU_TOKEN";
-$ch = curl_init("https://ponte.ozpro.com.br/api/cnpj/48916772000100");
+$ch = curl_init("https:///api/cnpj/48916772000100");
 curl_setopt($ch, CURLOPT_HTTPHEADER, [
     "Authorization: ****** . $apiKey,
     "Accept: application/json"
@@ -297,7 +298,7 @@ echo $dados['data']['razaoSocial'];
 
 ---
 
-## 📊 Matriz de Tarifas no Ponte API Marketplace
+## 📊 Matriz de Tarifas no 
 
 | Modalidade | Preço Base | Vantagem Principal |
 | :--- | :--- | :--- |
@@ -307,7 +308,7 @@ echo $dados['data']['razaoSocial'];
 | **Plano Enterprise** | Sob consulta | Consultas ilimitadas, rate-limit dedicado e sincronização de dados. |
 
 Adquira sua chave instantaneamente via PIX:  
-👉 **[https://ponte.ozpro.com.br](https://ponte.ozpro.com.br)**
+👉 **[https://](https://)**
 
 ---
 
