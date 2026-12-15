@@ -122,8 +122,8 @@ const cndResp = await worker.fetch(new Request('https://api.test/api/cnpj/000000
   }
 });
 const cndBody = await cndResp.json();
-assert(cndResp.status === 200, 'Rota /api/cnpj/:cnpj/cnd responde com 200 OK');
-assert(cndBody.certidaoNegativaDebitos !== undefined, 'Rota /cnd retorna objeto da Certidão Negativa');
+assert(cndResp.status === 501, 'Rota /api/cnpj/:cnpj/cnd responde 501 (sem fonte oficial)');
+assert(cndBody.ok === false, 'Rota /cnd nao gera certidao localmente');
 
 const simplesResp = await worker.fetch(new Request('https://api.test/api/cnpj/00000000000191/simples'), {
   CNPJ_KV: {
@@ -138,8 +138,8 @@ const simplesResp = await worker.fetch(new Request('https://api.test/api/cnpj/00
   }
 });
 const simplesBody = await simplesResp.json();
-assert(simplesResp.status === 200, 'Rota /api/cnpj/:cnpj/simples responde com 200 OK');
-assert(simplesBody.simplesNacional !== undefined, 'Rota /simples retorna enquadramento tributário');
+assert(simplesResp.status === 501, 'Rota /api/cnpj/:cnpj/simples responde 501 (sem fonte oficial)');
+assert(simplesBody.ok === false, 'Rota /simples nao gera enquadramento localmente');
 
 // 6. Regularização, Transação Tributária & Cronograma de Quitação de Dívidas
 console.log('\n--- 6. Regularização de Dívidas & Acompanhamento de Quitação ---');
@@ -185,22 +185,22 @@ const dividasResp = await worker.fetch(new Request('https://api.test/api/cnpj/11
   CNPJ_KV: { get: async () => mockEmpresaDividas }
 });
 const dividasBody = await dividasResp.json();
-assert(dividasResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/dividas responde 200 OK');
-assert(dividasBody.possuiDebitosAtivos === true, 'Sub-rota /dividas retorna débitos ativos');
+assert(dividasResp.status === 501, 'Sub-rota /api/cnpj/:cnpj/dividas responde 501 (sem fonte oficial)');
+assert(dividasBody.ok === false, 'Sub-rota /dividas nao gera debitos localmente');
 
 const renegociarResp = await worker.fetch(new Request('https://api.test/api/cnpj/11111111000191/renegociar'), {
   CNPJ_KV: { get: async () => mockEmpresaDividas }
 });
 const renegociarBody = await renegociarResp.json();
-assert(renegociarResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/renegociar responde 200 OK');
-assert(renegociarBody.propostas !== undefined, 'Sub-rota /renegociar retorna propostas de parcelamento');
+assert(renegociarResp.status === 501, 'Sub-rota /api/cnpj/:cnpj/renegociar responde 501 (sem fonte oficial)');
+assert(renegociarBody.ok === false, 'Sub-rota /renegociar nao gera propostas localmente');
 
 const acompResp = await worker.fetch(new Request('https://api.test/api/cnpj/11111111000191/acompanhamento?plano=12x&parcelasPagas=3'), {
   CNPJ_KV: { get: async () => mockEmpresaDividas }
 });
 const acompBody = await acompResp.json();
-assert(acompResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/acompanhamento responde 200 OK');
-assert(acompBody.cronogramaParcelas !== undefined, 'Sub-rota /acompanhamento retorna timeline das parcelas');
+assert(acompResp.status === 501, 'Sub-rota /api/cnpj/:cnpj/acompanhamento responde 501 (sem fonte oficial)');
+assert(acompBody.ok === false, 'Sub-rota /acompanhamento nao gera timeline localmente');
 
 // 7. Combo de Certidões Oficiais & Compliance Regulatória
 console.log('\n--- 7. Certidões Oficiais (Kit Licitação) & Compliance ---');
@@ -220,17 +220,15 @@ const certsResp = await worker.fetch(new Request('https://api.test/api/cnpj/0000
   CNPJ_KV: { get: async () => ({ cnpj: '00000000000191', razaoSocial: 'BANCO DO BRASIL SA', endereco: { uf: 'DF' } }) }
 });
 const certsBody = await certsResp.json();
-assert(certsResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/certidoes responde 200 OK');
-assert(certsBody.certidoes.cndtTrabalhista !== undefined, 'Sub-rota /certidoes entrega CNDT Trabalhista');
-assert(certsBody.certidoes.crfFgts !== undefined, 'Sub-rota /certidoes entrega CRF FGTS');
+assert(certsResp.status === 501, 'Sub-rota /api/cnpj/:cnpj/certidoes responde 501 (sem fonte oficial)');
+assert(certsBody.ok === false, 'Sub-rota /certidoes nao gera certidoes localmente');
 
 const compResp = await worker.fetch(new Request('https://api.test/api/cnpj/00000000000191/compliance'), {
   CNPJ_KV: { get: async () => ({ cnpj: '00000000000191', razaoSocial: 'BANCO DO BRASIL SA', endereco: { uf: 'DF' } }) }
 });
 const compBody = await compResp.json();
-assert(compResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/compliance responde 200 OK');
-assert(compBody.radarSiscomex.habilitado === true, 'Sub-rota /compliance entrega Radar Siscomex');
-assert(compBody.inscricaoEstadual.situacaoSintegra !== undefined, 'Sub-rota /compliance entrega Sintegra');
+assert(compResp.status === 501, 'Sub-rota /api/cnpj/:cnpj/compliance responde 501 (sem fonte oficial)');
+assert(compBody.ok === false, 'Sub-rota /compliance nao gera compliance localmente');
 
 console.log(`\n📊 Resultado dos Testes: ${passed} passaram, ${failed} falharam.\n`);
 
