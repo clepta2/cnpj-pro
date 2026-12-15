@@ -1,6 +1,6 @@
 # 🏢 CNPJ Pro — SDK & API de Consulta Cadastral de Empresas
 
-> **API REST em Cloudflare Edge para consulta cadastral de CNPJ, com cache RAM/KV quando disponível e fallback para a BrasilAPI. A disponibilidade de uma base própria completa não está confirmada.**
+> **API REST na Cloudflare para consulta cadastral de CNPJ, com cache em KV e fallback para a BrasilAPI. A consulta básica não exige chave de API.**
 
 [![Status](https://img.shields.io/badge/Status-Cloudflare%20Edge%20API-success.svg)](#)
 [![Latency](https://img.shields.io/badge/Latência-<30ms-cyan.svg)](#)
@@ -11,21 +11,21 @@
 
 ## ⚡ O que é o CNPJ Pro?
 
-O **CNPJ Pro** é um microsserviço em nuvem da OZPro Enterprise que consulta dados cadastrais por meio do cache disponível e de um fallback externo. A base completa anunciada anteriormente não foi verificada no armazenamento publicado.
+O **CNPJ Pro** é um microsserviço hospedado somente na **Cloudflare** (Workers na borda) que consulta dados cadastrais por meio de cache em KV e de fallback externo (BrasilAPI).
 
-Criado para abastecer **ERPs, CRMs, sistemas de checkout, prevenção a fraudes, onboarding de clientes e automações B2B de WhatsApp**, o CNPJ Pro evita que sua aplicação precise manter bancos de dados gigantescos (+12 GB) localmente.
+- **Linguagem:** SDK em JavaScript (Node.js 18+, navegador, Bun e Cloudflare Workers), com tipos TypeScript em `types/`; a API HTTP/JSON pode ser consumida de qualquer linguagem.
+- **Estado atual:** a base mensal da Receita Federal está em restauração. Enquanto isso, a consulta se apoia no cache em KV e no fallback, sem promessa de cobertura total de empresas.
+
+Criado para abastecer **ERPs, CRMs, sistemas de checkout, prevenção a fraudes e onboarding de clientes**, o CNPJ Pro evita que sua aplicação precise manter uma base cadastral grande localmente.
 
 ---
 
-## 🔒 Modelo de Acesso & Licenciamento
+## 🔒 Modelo de Acesso
 
 > [!IMPORTANT]
-> **Este repositório público contém o SDK oficial (cliente JavaScript/TypeScript), contratos de tipos e a documentação completa de integração.**
-> 
-> As consultas em tempo real na base de produção são processadas na borda da Cloudflare e requerem autenticação via chave de API.
-> 
-> **Para obter uma Chave de API de Produção (`cnpj_live_...`) ou créditos pré-pagos (a partir de R$ 0,02 por consulta), adquira seu acesso no Marketplace oficial:**  
-> 👉 **[Acessar Ponte API Marketplace](https://ponte.ozpro.com.br)**
+> **Este repositório contém o SDK (cliente JavaScript/TypeScript), os contratos de tipos e a documentação de integração.**
+>
+> A consulta básica na borda da Cloudflare **não exige chave de API** (com os limites e campos do acesso público). Uma chave (`x-api-key`), quando emitida, é opcional e serve para limites maiores e campos completos, conforme o plano aplicável. Nunca coloque uma chave real em código público ou neste README; use variável de ambiente no seu servidor.
 
 ---
 
@@ -44,9 +44,9 @@ npm install cnpj-pro
 ```javascript
 import CnpjPro from 'cnpj-pro';
 
-const cnpj = new CnpjPro({
-  apiKey: 'cnpj_live_SEU_TOKEN' // Obtenha no Ponte API Marketplace
-});
+// Sem chave: consulta básica. Com chave opcional (no servidor, via ambiente):
+// const cnpj = new CnpjPro({ apiKey: process.env.CNPJ_PRO_API_KEY });
+const cnpj = new CnpjPro();
 
 // 1. Consulta completa por CNPJ (com ou sem pontuação)
 const empresa = await cnpj.consultar('48.916.772/0001-00');
@@ -65,28 +65,13 @@ console.log(cnpj.formatar('48916772000100')); // "48.916.772/0001-00"
 
 ---
 
-## 🔑 Autenticação Oficial (Padrão RFC 6750 & HTTP Headers)
+## 🔑 Autenticação (opcional)
 
-A API adota o padrão internacional **RFC 6750 ****** para todas as requisições de produção.
-
-### Cabeçalhos aceitos:
+Nenhum cabeçalho de autenticação é necessário para a consulta básica. Quem tiver uma chave pode enviá-la para os limites do seu plano:
 
 ```http
-Authorization: ******
+x-api-key: <sua-chave>
 ```
-*Ou alternativamente:*
-```http
-x-api-key: cnpj_live_SEU_TOKEN_AQUI
-```
-
-### Prefixos de Chaves por Categoria:
-
-| Prefixo de Chave | Nível de Acesso | Descrição |
-| :--- | :--- | :--- |
-| `cnpj_sandbox_...` | **Sandbox Gratuito** | Retorna dados simulados e modelos de teste para homologação. |
-| `cnpj_credit_...` | **Por Crédito (Pré-pago)** | Cobrança por consulta realizada (R$ 0,02 a R$ 0,08 por consulta). |
-| `cnpj_pro_...` | **Plano Mensal Pro** | Até 20.000 consultas/mês com 300 RPM e busca avançada. |
-| `cnpj_master_...` | **Master Admin** | Vazão dedicada até 3.000 RPM, webhooks e consultas ilimitadas. |
 
 ---
 
@@ -101,9 +86,8 @@ Base URL Oficial de Borda (Cloudflare Anycast):
 # Consulta pública com dados mascarados (1 req/segundo)
 curl -X GET "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/33000167000101"
 
-# Consulta completa desmascarada (Requer Chave Pro)
-curl -X GET "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/33000167000101" \
-  -H "x-api-key: SUA_CHAVE_PRO"
+# Consulta com chave opcional (limites/campos do plano aplicável); sem o header, vale o acesso público
+curl -X GET "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/33000167000101"
 
 # Validação instantânea de Dígito Verificador (<1ms)
 curl -X GET "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/33000167000101/validar"
@@ -222,7 +206,6 @@ Consulta somente os CNPJs enviados na requisição. O limite é de 50 itens por 
 ```bash
 curl -X POST "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/lote" \
   -H "Content-Type: application/json" \
-  -H "x-api-key: SUA_CHAVE_PRO" \
   -d '{"cnpjs":["33000167000101","00000000000191"]}'
 ```
 Cada entrada recebe seu próprio resultado ou erro; itens não solicitados não são retornados. A resposta Pro contém os dados completos dos CNPJs pedidos; no plano gratuito, os campos sensíveis permanecem limitados.
@@ -254,8 +237,7 @@ Gera arquivo de contato oficial compatível com iPhone, Android e Outlook para a
 ### cURL
 
 ```bash
-curl -X GET "https://ponte.ozpro.com.br/api/cnpj/48916772000100" \
-  -H "Authorization: ****** \
+curl -X GET "https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/48916772000100" \
   -H "Accept: application/json"
 ```
 
@@ -265,11 +247,8 @@ curl -X GET "https://ponte.ozpro.com.br/api/cnpj/48916772000100" \
 import requests
 
 cnpj = "48916772000100"
-url = f"https://ponte.ozpro.com.br/api/cnpj/{cnpj}"
-headers = {
-    "Authorization": "******",
-    "Accept": "application/json"
-}
+url = f"https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/{cnpj}"
+headers = {"Accept": "application/json"}  # chave opcional: {"x-api-key": "<sua-chave>"}
 
 response = requests.get(url, headers=headers)
 empresa = response.json().get("data")
@@ -280,11 +259,9 @@ print(f"Razão: {empresa['razaoSocial']} | Status: {empresa['situacaoCadastral']
 
 ```php
 <?php
-$apiKey = "cnpj_live_SEU_TOKEN";
-$ch = curl_init("https://ponte.ozpro.com.br/api/cnpj/48916772000100");
+$ch = curl_init("https://cnpj-pro-api.maputo3.workers.dev/api/cnpj/48916772000100");
 curl_setopt($ch, CURLOPT_HTTPHEADER, [
-    "Authorization: ****** . $apiKey,
-    "Accept: application/json"
+    "Accept: application/json" // chave opcional: "x-api-key: <sua-chave>"
 ]);
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
 $response = curl_exec($ch);
@@ -294,20 +271,6 @@ $dados = json_decode($response, true);
 echo $dados['data']['razaoSocial'];
 ?>
 ```
-
----
-
-## 📊 Matriz de Tarifas no Ponte API Marketplace
-
-| Modalidade | Preço Base | Vantagem Principal |
-| :--- | :--- | :--- |
-| **Por Crédito** | A partir de **R$ 0,02** por consulta | Pague somente pelo que consultar. Saldo pré-pago sem expiração. |
-| **Plano Starter** | **R$ 29,90** / mês | Até 2.000 consultas/mês com 60 RPM. Ideal para lojas e cadastros. |
-| **Plano Pro** | **R$ 79,90** / mês | Até 20.000 consultas/mês com 300 RPM e busca avançada por CNAE. |
-| **Plano Enterprise** | Sob consulta | Consultas ilimitadas, rate-limit dedicado e sincronização de dados. |
-
-Adquira sua chave instantaneamente via PIX:  
-👉 **[https://ponte.ozpro.com.br](https://ponte.ozpro.com.br)**
 
 ---
 
