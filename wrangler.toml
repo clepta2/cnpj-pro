@@ -1,15 +1,37 @@
+# Equivalente ao Worker vivo v18 (b9b89a6a-3ae2-488d-ad6b-debdf6729123,
+# deployment 3dc1bb52-b8c9-4cb0-9dbc-98ba6cee93cb a 100%, conta maputo3,
+# host cnpj-pro-api.maputo3.workers.dev), conferido em leitura em 2026-12-15.
+# Nao publicar do repo antes de confirmar Workers Builds/CI e a equivalencia
+# completa com o vivo (ver docs/wrangler-vivo-v18.md). Sem segredo neste
+# arquivo: o vivo nao tem binding secret_text e nenhum valor secreto vai aqui.
 name = "cnpj-pro-api"
 main = "worker.js"
 compatibility_date = "2026-10-01"
+compatibility_flags = []
 workers_dev = true
+preview_urls = true
+logpush = false
 
 [observability]
 enabled = true
+head_sampling_rate = 1
+# Essencial: sem isto, publicar do repo pode derrubar a redacao da query
+# string nos logs que hoje so existe no Worker vivo.
+redact_query_string = true
 
-# [[r2_buckets]]
-# binding = "CNPJ_R2"
-# bucket_name = "cnpj-pro"
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
 
+[observability.traces]
+enabled = false
+persist = true
+head_sampling_rate = 1
+
+# Unico binding de recurso do vivo. Sem R2, D1, Durable Objects, queues ou
+# service bindings no vivo: nada disso e declarado aqui.
 [[kv_namespaces]]
 binding = "CNPJ_KV"
 id = "648381bbc9a54d94b659aae6993d49c6"
