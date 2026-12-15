@@ -88,6 +88,8 @@ x-api-key: cnpj_live_SEU_TOKEN_AQUI
 | `cnpj_pro_...` | **Plano Mensal Pro** | Até 20.000 consultas/mês com 300 RPM e busca avançada. |
 | `cnpj_master_...` | **Master Admin** | Vazão dedicada até 3.000 RPM, webhooks e consultas ilimitadas. |
 
+> O prefixo sozinho **não** autentica: a chave precisa ser exatamente o segredo configurado no ambiente do Worker (`API_KEY`/`MASTER_KEY`), enviada por header. Chave inventada com prefixo conhecido e chave em query string são tratadas como plano gratuito (contato mascarado). Lote custa 1 por item no limite por IP.
+
 ---
 
 ## 📡 Endpoints da API

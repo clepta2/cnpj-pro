@@ -232,6 +232,24 @@ assert(compResp.status === 200, 'Sub-rota /api/cnpj/:cnpj/compliance responde 20
 assert(compBody.radarSiscomex.habilitado === true, 'Sub-rota /compliance entrega Radar Siscomex');
 assert(compBody.inscricaoEstadual.situacaoSintegra !== undefined, 'Sub-rota /compliance entrega Sintegra');
 
+
+// Antiabuso: chave falsa, vCard e health
+console.log('\n--- Antiabuso ---');
+const kvFake = { CNPJ_KV: { get: async () => ({ cnpj: '33000167000101', razaoSocial: 'Empresa de teste', situacaoCadastral: 'ATIVA', endereco: { uf: 'DF', municipio: 'Brasilia', logradouro: 'Rua Teste', numero: '1', cep: '70000000' }, contato: { ddd1: '61', telefone1: '900000000', email: 'teste@example.invalid' }, socios: [] }) } };
+const healthFake = await worker.fetch(new Request('https://api.test/health', { headers: { 'x-api-key': 'cnpj_live_falso12345', 'CF-Connecting-IP': '203.0.113.20' } }), {});
+const healthFakeBody = await healthFake.json();
+assert(healthFake.headers.get('cache-control') === 'no-store', 'Health sem cache (no-store)');
+assert(!('autenticado' in healthFakeBody) && !('plano' in healthFakeBody), 'Health não expõe autenticado/plano');
+const vcardFree = await worker.fetch(new Request('https://api.test/api/cnpj/33000167000101/vcard', { headers: { 'CF-Connecting-IP': '203.0.113.21' } }), kvFake);
+assert(vcardFree.status === 403, 'vCard completo bloqueado sem chave Pro real');
+const vcardFake = await worker.fetch(new Request('https://api.test/api/cnpj/33000167000101/vcard', { headers: { 'x-api-key': 'cnpj_live_falso12345', 'CF-Connecting-IP': '203.0.113.22' } }), kvFake);
+assert(vcardFake.status === 403, 'vCard bloqueado com chave falsa por prefixo');
+const contatoFake = await worker.fetch(new Request('https://api.test/api/cnpj/33000167000101/contato', { headers: { 'x-api-key': 'cnpj_live_falso12345', 'CF-Connecting-IP': '203.0.113.23' } }), kvFake);
+const contatoFakeBody = await contatoFake.json();
+assert(contatoFakeBody.plano !== 'Pro' && contatoFake.headers.get('cache-control') === 'no-store', 'Contato com chave falsa fica mascarado e sem cache');
+const vcardPro = await worker.fetch(new Request('https://api.test/api/cnpj/33000167000101/vcard', { headers: { 'x-api-key': 'segredo-de-teste', 'CF-Connecting-IP': '203.0.113.24' } }), { ...kvFake, API_KEY: 'segredo-de-teste' });
+assert(vcardPro.status === 200 && vcardPro.headers.get('cache-control') === 'no-store', 'vCard com segredo do ambiente funciona e não cacheia');
+
 console.log(`\n📊 Resultado dos Testes: ${passed} passaram, ${failed} falharam.\n`);
 
 if (failed > 0) {

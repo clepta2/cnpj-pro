@@ -48,20 +48,52 @@ function saveToMemoryCache(cnpj, data) {
 // ─── Rate Limiter local por isolate (não representa uma cota diária global) ───
 const ipBuckets = new Map();
 
-function checkRateLimit(ipOrKey, limit = 60, windowMs = 60000) {
+// Cache negativo só em RAM (nunca no KV, para enumeração não encher o KV).
+const NEGATIVE_CACHE = new Map();
+const NEGATIVE_TTL_MS = 10 * 60 * 1000;
+function isNegativeCached(key) {
+  const exp = NEGATIVE_CACHE.get(key);
+  if (!exp) return false;
+  if (Date.now() > exp) { NEGATIVE_CACHE.delete(key); return false; }
+  return true;
+}
+function saveNegativeCache(key) {
+  if (NEGATIVE_CACHE.size >= 5000) NEGATIVE_CACHE.delete(NEGATIVE_CACHE.keys().next().value);
+  NEGATIVE_CACHE.set(key, Date.now() + NEGATIVE_TTL_MS);
+}
+// Chave Pro só vale se for exatamente um segredo configurado no ambiente.
+// Prefixo (ex.: *_live_*) NÃO eleva plano: qualquer um inventaria uma chave.
+function timingSafeEqualStr(a, b) {
+  const x = String(a || ''); const y = String(b || '');
+  if (!x || !y || x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return diff === 0;
+}
+function isProKey(cleanKey, env, secretNames) {
+  if (!cleanKey || !env) return false;
+  return secretNames.some((name) => timingSafeEqualStr(cleanKey, env[name]));
+}
+function kvPutBackground(env, binding, key, value, ctx) {
+  if (!env || !env[binding]) return;
+  let put; try { put = Promise.resolve(env[binding].put(key, value, { expirationTtl: 2592000 })).catch(() => {}); } catch (_) { return; }
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+}
+
+function checkRateLimit(ipOrKey, limit = 60, windowMs = 60000, cost = 1) {
   const now = Date.now();
   let entry = ipBuckets.get(ipOrKey);
   if (!entry || now > entry.resetAt) {
-    entry = { count: 1, resetAt: now + windowMs };
+    entry = { count: cost, resetAt: now + windowMs };
     ipBuckets.set(ipOrKey, entry);
     if (ipBuckets.size > 10000) {
       for (const [k, v] of ipBuckets) {
         if (now > v.resetAt) ipBuckets.delete(k);
       }
     }
-    return { ok: true, remaining: limit - 1, resetAt: entry.resetAt };
+    return { ok: entry.count <= limit, remaining: Math.max(0, limit - entry.count), resetAt: entry.resetAt };
   }
-  entry.count++;
+  entry.count += cost;
   if (entry.count > limit) {
     return { ok: false, remaining: 0, resetAt: entry.resetAt };
   }
@@ -240,7 +272,8 @@ function normalizarDadosEmpresa(raw, cnpjClean) {
 }
 
 // ─── Pipeline de Resolução de CNPJ (RAM -> KV -> R2 -> Live) ───
-async function resolverCnpj(cnpjClean, env) {
+async function resolverCnpj(cnpjClean, env, ctx) {
+  if (isNegativeCached(cnpjClean)) return null;
   // 1. RAM Cache (0ms)
   const cachedMem = getFromMemoryCache(cnpjClean);
   if (cachedMem) return { data: cachedMem, source: 'edge_ram_cache' };
@@ -283,15 +316,12 @@ async function resolverCnpj(cnpjClean, env) {
       // Salva no Cache em Memória
       saveToMemoryCache(cnpjClean, normalized);
 
-      // Salva no KV em background sem travar resposta
-      if (env && env.CNPJ_KV) {
-        try {
-          await env.CNPJ_KV.put(cnpjClean, JSON.stringify(normalized), { expirationTtl: 2592000 }); // 30 dias
-        } catch (_) {}
-      }
+      // Salva no KV em background sem travar resposta (30 dias)
+      kvPutBackground(env, 'CNPJ_KV', cnpjClean, JSON.stringify(normalized), ctx);
 
       return { data: normalized, source: 'receita_federal_live' };
     }
+    if (liveRes.status === 404) saveNegativeCache(cnpjClean);
   } catch (_) {}
 
   return null;
@@ -318,6 +348,11 @@ export default {
     }
 
     // Leitura resiliente do corpo JSON em requisições POST
+    if (Number(request.headers.get('content-length') || 0) > 16384) {
+      return new Response(JSON.stringify({ ok: false, error: 'Corpo da requisição muito grande.' }), {
+        status: 413, headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+      });
+    }
     let bodyJson = null;
     if (request.method === 'POST') {
       try {
@@ -326,24 +361,20 @@ export default {
     }
 
     // 3. Autenticação & Gatekeeper Tiering
-    const authHeader = request.headers.get('Authorization') || request.headers.get('x-api-key') || url.searchParams.get('key') || '';
+    // Chave só por header: query string vaza em log, cache e histórico.
+    const authHeader = request.headers.get('Authorization') || request.headers.get('x-api-key') || '';
     const cleanKey = authHeader.replace(/^Bearer\s+/i, '').trim();
-    const isPro = Boolean(
-      cleanKey && (
-        cleanKey.startsWith('cnpj_live_') || 
-        cleanKey.startsWith('cnpj_pro_') || 
-        cleanKey.startsWith('cnpj_master_') || 
-        cleanKey.startsWith('pnt_live_') ||
-        (env && (env.API_KEY === cleanKey || env.MASTER_KEY === cleanKey))
-      ) && cleanKey.length >= 16
-    );
-    const clientIp = request.headers.get('CF-Connecting-IP') || request.headers.get('x-real-ip') || '127.0.0.1';
-
-    // O contador é local ao isolate; lotes permitem várias consultas por requisição.
+    const isPro = isProKey(cleanKey, env, ['API_KEY', 'MASTER_KEY']);
+    // Só CF-Connecting-IP (x-real-ip é forjável fora da Cloudflare).
+    // Balde sempre por IP: trocar de chave falsa não zera o limite.
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
     const maxReqs = isPro ? 300 : 60;
-    const rl = checkRateLimit(isPro ? cleanKey : clientIp, maxReqs, 60000);
+    const isHealth = path === '/health' || path === '/status';
+    const rl = isHealth
+      ? checkRateLimit(`health:${clientIp}`, 120, 60000)
+      : checkRateLimit(clientIp, maxReqs, 60000);
 
-    if (!rl.ok && path !== '/' && path !== '/health' && path !== '/demo') {
+    if (!rl.ok && path !== '/' && path !== '/demo') {
       return new Response(JSON.stringify({
         ok: false,
         error: 'Limite temporário de requisições excedido. Aguarde o período indicado em Retry-After.',
@@ -360,21 +391,9 @@ export default {
       });
     }
 
-    // 4.1 Verifica??o de Cache Anycast Nativo Cloudflare (Sub-2ms)
-    const hasEdgeCache = typeof caches !== 'undefined' && caches.default && request.method === 'GET';
-    const cacheKey = hasEdgeCache ? new Request(url.toString(), { method: 'GET' }) : null;
-    if (hasEdgeCache && !path.includes('/health') && !path.includes('/status') && path !== '/' && path !== '/demo') {
-      try {
-        const cached = await caches.default.match(cacheKey);
-        if (cached) {
-          const res = new Response(cached.body, cached);
-          res.headers.set('CF-Cache-Status', 'HIT');
-          res.headers.set('X-Edge-Cache', 'HIT (<2ms Anycast RAM)');
-          return res;
-        }
-      } catch (_) {}
-    }
-
+    // Sem cache HTTP compartilhado da API: resposta Pro (contato completo)
+    // já foi servida a anônimo pelo cache de borda indexado só pela URL.
+    // Cache verdadeiro fica em RAM/KV no servidor.
     // ── ROTA: ARQUIVOS ESTÁTICOS DO SITE PRÓPRIO (TEMPLATE PONTE API MARKETPLACE) ──
     if (path === '/styles.css' || path === '/ponte-suite.css') {
       return new Response(STYLES_CSS, {
@@ -404,18 +423,15 @@ export default {
         cluster: 'Cloudflare Edge Anycast (maputo3.workers.dev)',
         version: env?.API_VERSION || '1.0.0',
         status: 'online',
-        autenticado: isPro,
-        plano: isPro ? 'Pro / Enterprise' : 'Gratuito / Básico',
         baseTotal: 'não verificada no armazenamento publicado',
         baseAtivas: 'não verificada no armazenamento publicado',
         armazenamento: 'RAM/KV quando populados; fallback BrasilAPI; leitura dos shards R2 ainda não implementada',
         latency: 'sub-25ms',
         github: 'https://github.com/clepta2/cnpj-pro',
-        edgeLocation: request.cf ? request.cf.colo : 'Edge',
         timestamp: new Date().toISOString()
       }, null, 2), {
         status: 200,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS }
       });
     }
 
@@ -503,6 +519,11 @@ export default {
         });
       }
 
+      if (lista.length > 1 && !checkRateLimit(clientIp, maxReqs, 60000, lista.length - 1).ok) {
+        return new Response(JSON.stringify({ ok: false, error: 'Limite temporário de requisições excedido.' }), {
+          status: 429, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '60', ...CORS_HEADERS }
+        });
+      }
       const resultados = [];
       for (let i = 0; i < lista.length; i += 5) {
         const loteAtual = lista.slice(i, i + 5);
@@ -515,7 +536,7 @@ export default {
           if (!validacao.valido) {
             return { cnpj, ok: false, error: `CNPJ inválido: ${validacao.motivo}` };
           }
-          const resolucao = await resolverCnpj(cnpj, env);
+          const resolucao = await resolverCnpj(cnpj, env, ctx);
           if (!resolucao || !resolucao.data) {
             return { cnpj, ok: false, error: 'Empresa não localizada.' };
           }
@@ -626,7 +647,7 @@ export default {
       }
 
       // Busca no Pipeline de Armazenamento da Borda
-      const resolucao = await resolverCnpj(cnpjClean, env);
+      const resolucao = await resolverCnpj(cnpjClean, env, ctx);
       if (!resolucao || !resolucao.data) {
         return new Response(JSON.stringify({
           ok: false,
@@ -678,7 +699,7 @@ export default {
           plano: isPro ? 'Pro' : 'Free (Dados Mascarados)'
         }, null, 2), {
           status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS }
         });
       }
 
@@ -698,12 +719,18 @@ export default {
           plano: isPro ? 'Pro' : 'Free (Nomes Mascarados)'
         }, null, 2), {
           status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS }
         });
       }
 
       // ─── Sub-rota: /api/cnpj/:cnpj/vcard (.vcf para salvar na agenda) ───
       if (subAction === 'vcard') {
+        // vCard traz telefone/e-mail/endereço completos: exige chave Pro real.
+        if (!isPro) {
+          return new Response(JSON.stringify({ ok: false, error: 'vCard completo requer chave Pro válida (x-api-key).' }), {
+            status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS }
+          });
+        }
         const vcard = [
           'BEGIN:VCARD',
           'VERSION:3.0',
@@ -721,6 +748,7 @@ export default {
           headers: {
             'Content-Type': 'text/vcard; charset=utf-8',
             'Content-Disposition': `attachment; filename="${dados.cnpj}.vcf"`,
+            'Cache-Control': 'no-store',
             ...CORS_HEADERS
           }
         });
@@ -945,7 +973,7 @@ export default {
 
         return new Response(JSON.stringify(mascarado, null, 2), {
           status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, max-age=300', ...CORS_HEADERS }
         });
       }
 
@@ -964,15 +992,10 @@ export default {
         status: 200,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600',
-          'CF-Cache-Status': 'MISS',
-          'X-Edge-Cache': 'MISS (Anycast origin)',
+          'Cache-Control': 'no-store',
           ...CORS_HEADERS
         }
       });
-      if (hasEdgeCache && ctx && typeof ctx.waitUntil === 'function') {
-        ctx.waitUntil(caches.default.put(cacheKey, response.clone()));
-      }
       return response;
     }
 
