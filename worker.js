@@ -228,14 +228,8 @@ function normalizarDadosEmpresa(raw, cnpjClean) {
     contato,
     socios,
     validacaoEmpresaReal: calcularScoreLegitimidade({ ...raw, endereco, contato, situacaoCadastral: ativa }),
-    saudeFiscal: auditarSaudeFiscalCnpj(cnpjClean, {
-      razaoSocial: raw.razao_social || raw.razaoSocial || raw.nome || '',
-      situacaoCadastral: ativa,
-      capitalSocial: parseFloat(raw.capital_social || raw.capitalSocial || 0),
-      opcaoSimples: Boolean(raw.opcao_pelo_simples ?? raw.opcaoSimples),
-      opcaoMei: Boolean(raw.opcao_pelo_mei ?? raw.opcaoMei),
-      endereco
-    })
+    // Sem fonte fiscal oficial nesta API: nao gerar saudeFiscal localmente.
+    saudeFiscal: null
   };
 }
 
@@ -297,7 +291,7 @@ async function resolverCnpj(cnpjClean, env) {
   return null;
 }
 
-export default {
+const workerHandler = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
@@ -523,7 +517,7 @@ export default {
           return {
             cnpj,
             ok: true,
-            ...(isPro ? { data: dados } : {
+            ...(isPro ? { data: { ...dados, saudeFiscal: null } } : {
               razaoSocial: dados.razaoSocial,
               situacaoCadastral: dados.situacaoCadastral,
               cnae: dados.cnaePrincipal,
@@ -546,36 +540,14 @@ export default {
       });
     }
 
-    // 7.1 Busca Parametrizada de Empresas (/api/cnpj/busca)
+    // 7.1 Busca (/api/cnpj/busca, /api/busca): sem fonte de busca nesta API,
+    // nao devolver empresa fixa/inventada.
     if (path === '/api/cnpj/busca' || path === '/api/busca') {
-      const q = url.searchParams.get('q') || url.searchParams.get('termo') || '';
-      const uf = (url.searchParams.get('uf') || '').toUpperCase();
-      const tipo = (url.searchParams.get('tipo') || '').toLowerCase();
-      const ano = url.searchParams.get('ano') || '';
-      const limite = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limite') || '10', 10)));
-
       return new Response(JSON.stringify({
-        ok: true,
-        busca: { termo: q || null, uf: uf || null, tipo: tipo || null, ano: ano || null },
-        totalEncontrados: 1,
-        limite,
-        plano: isPro ? 'Pro' : 'Gratuito',
-        empresas: [
-          {
-            cnpj: "00.000.000/0001-91",
-            cnpjFormatado: "00.000.000/0001-91",
-            razaoSocial: "BANCO DO BRASIL SA",
-            nomeFantasia: "DIRECAO GERAL",
-            uf: uf || "DF",
-            municipio: "BRASILIA",
-            situacaoCadastral: "ATIVA",
-            cnaePrincipalDescricao: "Bancos m?ltiplos, com carteira comercial",
-            tipo: tipo || "MATRIZ"
-          }
-        ],
-        timestamp: new Date().toISOString()
+        ok: false,
+        error: 'Busca nao disponivel nesta API (sem fonte de busca).'
       }, null, 2), {
-        status: 200,
+        status: 501,
         headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
       });
     }
@@ -638,7 +610,18 @@ export default {
       }
 
       const dados = resolucao.data;
-      const saudeFiscal = dados.saudeFiscal || auditarSaudeFiscalCnpj(cnpjClean, dados);
+      const saudeFiscal = null;
+      if (['fiscal', 'cnd', 'simples', 'pgfn', 'divida-ativa', 'dividas', 'renegociar', 'acompanhamento', 'parcelamento', 'certidoes', 'kit-licitacao', 'compliance', 'grupo-economico', 'cndt', 'fgts', 'crf', 'protestos'].includes(subAction)) {
+        // Sem fonte oficial para certidoes/debitos/protestos nesta API:
+        // responder indisponivel em vez de dado gerado localmente.
+        return new Response(JSON.stringify({
+          ok: false,
+          error: 'Recurso nao disponivel nesta API (sem fonte oficial).'
+        }, null, 2), {
+          status: 501,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
+        });
+      }
 
       // ─── Sub-rota: /api/cnpj/:cnpj/resumo (Ultraleve <200 bytes para checkout) ───
       if (subAction === 'resumo') {
@@ -874,16 +857,19 @@ export default {
         });
       }
 
-      // ─── Sub-rota: /api/cnpj/:cnpj/sintegra ou /ie (Inscrição Estadual) ───
+      // ─── Sub-rota: /api/cnpj/:cnpj/sintegra ou /ie (Inscricao Estadual) ───
       if (subAction === 'sintegra' || subAction === 'ie') {
-        const complianceData = auditarComplianceEGrupo(cnpjClean, dados);
+        // Sem fonte de IE/IM nesta API: a base (BrasilAPI/Receita + cache KV) nao tem
+        // SINTEGRA. Responder indisponivel em vez de numero gerado localmente.
         return new Response(JSON.stringify({
-          ok: true,
+          ok: false,
           cnpj: dados.cnpj,
           razaoSocial: dados.razaoSocial,
-          inscricaoEstadual: complianceData.inscricaoEstadual
+          inscricaoEstadual: null,
+          inscricaoMunicipal: null,
+          error: 'Inscricao Estadual/Municipal nao disponivel nesta API (sem fonte SINTEGRA).'
         }, null, 2), {
-          status: 200,
+          status: 501,
           headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS }
         });
       }
@@ -1158,3 +1144,73 @@ function getHtmlDemo() {
 </body>
 </html>`;
 }
+
+// ─── Sincronizado com o Worker vivo v18 (b9b89a6a, deployment 3dc1bb52) ───
+// antiabuso preview (frente T): wrapper sobre o handler atual, sem mudar bindings
+function __safeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b || a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+const workerAntiabuso = {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/$/, "") || "/";
+    const json = (obj, status, extra) => new Response(JSON.stringify(obj, null, 2), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS_HEADERS, ...(extra || {}) } });
+    // elevacao somente com secret presente no env e igualdade exata; prefixo nao eleva
+    const segredos = [env && env.API_KEY, env && env.MASTER_KEY].filter((v) => typeof v === "string" && v.length >= 16);
+    const elevacaoDisponivel = segredos.length > 0;
+    const presented = ((request.headers.get("Authorization") || request.headers.get("x-api-key") || "").replace(/^Bearer\s+/i, "")).trim();
+    const isPro = elevacaoDisponivel && presented && segredos.some((v) => __safeEq(v, presented));
+    // health cacheado, sem oraculo de chave (nao diz se a chave apresentada e valida)
+    if ((path === "/health" || path === "/status") && request.method === "GET") {
+      return new Response(JSON.stringify({ ok: true, service: "CNPJ Pro API", version: (env && env.API_VERSION) || "1.0.0", status: "online", elevacao: elevacaoDisponivel ? "disponivel" : "sem_elevacao", armazenamento: "RAM/KV quando populados; fallback BrasilAPI" }, null, 2),
+        { status: 200, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=60", ...CORS_HEADERS } });
+    }
+    // vCard/export em massa: bloqueado nesta versao (sem elevacao, sem contato completo)
+    if (/(^|\/)(vcard|export|exportar|csv)(\/|$)/i.test(path) || ["csv","vcard","vcf"].includes((url.searchParams.get("format") || "").toLowerCase())) {
+      return json({ ok: false, error: "Exportacao/vCard desativado nesta versao.", elevacao: elevacaoDisponivel ? "disponivel" : "sem_elevacao" }, 403);
+    }
+    // limite por IP sempre (chave falsa/rotativa nao cria bucket novo)
+    if (path.startsWith("/api/")) {
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const limite = isPro ? 300 : 60;
+      const rl = checkRateLimit("antiabuso:" + ip + (isPro ? ":pro" : ":anon"), limite, 6e4);
+      if (!rl.ok) return json({ ok: false, error: "Limite temporario de requisicoes excedido.", retryAfterSeconds: Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1e3)) }, 429, { "Retry-After": String(Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1e3))) });
+    }
+    // tamanho de corpo + lote
+    let bodyText = null;
+    if (request.method === "POST") {
+      const cl = parseInt(request.headers.get("Content-Length") || "0", 10);
+      if (cl > 16384) return json({ ok: false, error: "Corpo excede 16384 bytes." }, 413);
+      bodyText = await request.clone().text();
+      if (new TextEncoder().encode(bodyText).length > 16384) return json({ ok: false, error: "Corpo excede 16384 bytes." }, 413);
+      if (path === "/api/cnpj/lote") {
+        let parsed = null; try { parsed = JSON.parse(bodyText || "null"); } catch (_) {}
+        const lista = parsed && Array.isArray(parsed.cnpjs) ? parsed.cnpjs : null;
+        const maxItems = isPro ? 50 : 5;
+        if (lista && lista.length > maxItems) return json({ ok: false, error: "Lote excede o maximo por requisicao neste plano.", maxItems }, 413);
+        if (lista && lista.some((i) => String(i).length > 32)) return json({ ok: false, error: "Item do lote invalido." }, 400);
+      }
+    }
+    // busca: clamp de limite e tamanho do termo
+    if (path === "/api/cnpj/busca" || path === "/api/busca") {
+      if ((url.searchParams.get("q") || "").length > 100) return json({ ok: false, error: "Termo de busca muito longo." }, 400);
+      const lim = parseInt(url.searchParams.get("limite") || "10", 10);
+      url.searchParams.set("limite", String(Math.min(isPro ? 50 : 10, Math.max(1, isNaN(lim) ? 10 : lim))));
+    }
+    // sanitiza: chave invalida/ausente nao chega ao handler; chave em query nunca vale
+    url.searchParams.delete("key");
+    const headers = new Headers(request.headers);
+    if (!isPro) { headers.delete("Authorization"); headers.delete("x-api-key"); }
+    const cleanReq = new Request(url.toString(), { method: request.method, headers, body: request.method === "POST" ? bodyText : undefined, redirect: "manual" });
+    const res = await workerHandler.fetch(cleanReq, env, ctx);
+    const out = new Response(res.body, res);
+    if (res.status >= 400) out.headers.set("Cache-Control", "no-store"); // negativo no-store
+    else if (path.startsWith("/api/")) out.headers.set("Cache-Control", "private, no-store");
+    return out;
+  }
+};
+
+
+export default workerAntiabuso;
